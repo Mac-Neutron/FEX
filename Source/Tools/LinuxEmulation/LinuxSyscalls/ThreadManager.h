@@ -92,6 +92,7 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
   // Seccomp thread specific data.
   uint32_t SeccompMode {SECCOMP_MODE_DISABLED};
   fextl::vector<FEX::HLE::SeccompFilterInfo*> Filters {};
+  std::atomic<bool> PrctlSetPending {false};
 
   // Set to the address just past the syscall instruction when a SECCOMP_RET_TRAP or a syscall user dispatch has queued
   // a SIGSYS for that syscall, zero otherwise. The next guest signal frame is entered with this address in its

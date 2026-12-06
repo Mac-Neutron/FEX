@@ -69,44 +69,89 @@ static int ReadSVEVectorLengthInBits() {
   }
 
 GetSysReg(ISAR0_EL1, ID_AA64ISAR0_EL1);
-GetSysReg(PFR0_EL1, ID_AA64PFR0_EL1);
-GetSysReg(PFR1_EL1, ID_AA64PFR1_EL1);
-GetSysReg(MIDR_EL1, MIDR_EL1);
 GetSysReg(ISAR1_EL1, ID_AA64ISAR1_EL1);
+GetSysReg(ISAR2_EL1, ID_AA64ISAR2_EL1);
+#ifndef _WIN32
+GetSysReg(ISAR3_EL1, s3_0_c0_c6_3); // Can't request by name
+#endif
+
 GetSysReg(MMFR0_EL1, ID_AA64MMFR0_EL1);
+GetSysReg(MMFR1_EL1, ID_AA64MMFR1_EL1);
 GetSysReg(MMFR2_EL1, ID_AA64MMFR2_EL1);
 #ifndef _WIN32
 GetSysReg(MMFR3_EL1, s3_0_c0_c7_3); // Can't request by name
+GetSysReg(MMFR4_EL1, s3_0_c0_c7_4); // Can't request by name
 #endif
-GetSysReg(ZFR0_EL1, s3_0_c0_c4_4); // Can't request by name
-GetSysReg(MMFR1_EL1, ID_AA64MMFR1_EL1);
-GetSysReg(ISAR2_EL1, ID_AA64ISAR2_EL1);
+
+GetSysReg(PFR0_EL1, ID_AA64PFR0_EL1);
+GetSysReg(PFR1_EL1, ID_AA64PFR1_EL1);
+#ifndef _WIN32
+GetSysReg(PFR2_EL1, s3_0_c0_c4_2); // Can't request by name
+#endif
+
 GetSysReg(DCZID_EL0, DCZID_EL0);
+GetSysReg(MIDR_EL1, MIDR_EL1);
+GetSysReg(ZFR0_EL1, s3_0_c0_c4_4);  // Can't request by name
+GetSysReg(SMFR0_EL1, s3_0_c0_c4_5); // Can't request by name
+#ifndef _WIN32
+GetSysReg(FPFR0_EL1, s3_0_c0_c4_7); // Can't request by name
+#endif
 
 class CPUFeaturesFromID final : public FEX::CPUFeatures {
 public:
   CPUFeaturesFromID() {
     ISAR0.SetReg(Get_ISAR0_EL1());
-    PFR0.SetReg(Get_PFR0_EL1());
-    PFR1.SetReg(Get_PFR1_EL1());
-    MIDR.SetReg(Get_MIDR_EL1());
     ISAR1.SetReg(Get_ISAR1_EL1());
+    ISAR2.SetReg(Get_ISAR2_EL1());
+
+#ifndef _WIN32
+    if (FEX::LinuxVersion::CalculateHostKernelVersion() >= FEX::LinuxVersion::KernelVersion(6, 9)) {
+      ISAR3.SetReg(Get_ISAR3_EL1());
+    }
+#endif
+
     MMFR0.SetReg(Get_MMFR0_EL1());
+    MMFR1.SetReg(Get_MMFR1_EL1());
     MMFR2.SetReg(Get_MMFR2_EL1());
 #ifndef _WIN32
     if (FEX::LinuxVersion::CalculateHostKernelVersion() >= FEX::LinuxVersion::KernelVersion(6, 5)) {
       // Only exists in kernel 6.5 and newer.
       MMFR3.SetReg(Get_MMFR3_EL1());
     }
+    if (false) {
+      // Isn't currently exposed by the Linux Kernel
+      MMFR4.SetReg(Get_MMFR4_EL1());
+    }
 #endif
-    MMFR1.SetReg(Get_MMFR1_EL1());
-    ISAR2.SetReg(Get_ISAR2_EL1());
+
+    PFR0.SetReg(Get_PFR0_EL1());
+    PFR1.SetReg(Get_PFR1_EL1());
+#ifndef _WIN32
+    if (FEX::LinuxVersion::CalculateHostKernelVersion() >= FEX::LinuxVersion::KernelVersion(6, 9)) {
+      PFR2.SetReg(Get_PFR2_EL1());
+    }
+#endif
     DCZID.SetReg(Get_DCZID_EL0());
+
+    MIDR.SetReg(Get_MIDR_EL1());
 
     if (PFR0.SupportsSVE()) {
       // Can only query if SVE is supported.
       ZFR0.SetReg(Get_ZFR0_EL1());
     }
+
+    if (PFR1.SupportsSME()) {
+      // Can only query if SME is supported.
+      SMFR0.SetReg(Get_SMFR0_EL1());
+    }
+
+#ifndef _WIN32
+    if (FEX::LinuxVersion::CalculateHostKernelVersion() >= FEX::LinuxVersion::KernelVersion(7, 3)) {
+      // Only exists in kernel 7.3 and newer.
+      FPFR0.SetReg(Get_FPFR0_EL1());
+    }
+#endif
+
     FillFeatureFlags();
 
     if (Supports(CPUFeatures::Feature::SVE2)) {
@@ -161,10 +206,14 @@ public:
         ISAR1.SetReg(ValueHex);
       } else if (Key == "isar2") {
         ISAR2.SetReg(ValueHex);
+      } else if (Key == "isar3") {
+        ISAR3.SetReg(ValueHex);
       } else if (Key == "pfr0") {
         PFR0.SetReg(ValueHex);
       } else if (Key == "pfr1") {
         PFR1.SetReg(ValueHex);
+      } else if (Key == "pfr2") {
+        PFR2.SetReg(ValueHex);
       } else if (Key == "midr") {
         MIDR.SetReg(ValueHex);
       } else if (Key == "mmfr0") {
@@ -175,8 +224,14 @@ public:
         MMFR2.SetReg(ValueHex);
       } else if (Key == "mmfr3") {
         MMFR3.SetReg(ValueHex);
+      } else if (Key == "mmfr4") {
+        MMFR4.SetReg(ValueHex);
       } else if (Key == "zfr0") {
         ZFR0.SetReg(ValueHex);
+      } else if (Key == "smfr0") {
+        SMFR0.SetReg(ValueHex);
+      } else if (Key == "fpfr0") {
+        FPFR0.SetReg(ValueHex);
       } else if (Key == "dczid") {
         DCZID.SetReg(ValueHex);
       } else if (Key == "svevl") {
@@ -363,7 +418,6 @@ static void OverrideFeatures(FEXCore::HostFeatures* Features, uint64_t ForceSVEW
   ENABLE_DISABLE_OPTION(SupportsTSOImm9, LRCPC2, LRCPC2);
   ENABLE_DISABLE_OPTION(SupportsCSSC, CSSC, CSSC);
   ENABLE_DISABLE_OPTION(SupportsPMULL_128Bit, PMULL128, PMULL128);
-  ENABLE_DISABLE_OPTION(SupportsRAND, RNG, RNG);
   ENABLE_DISABLE_OPTION(SupportsCLZERO, CLZERO, CLZERO);
   ENABLE_DISABLE_OPTION(SupportsAtomics, Atomics, ATOMICS);
   ENABLE_DISABLE_OPTION(SupportsFCMA, FCMA, FCMA);
@@ -381,7 +435,9 @@ static void OverrideFeatures(FEXCore::HostFeatures* Features, uint64_t ForceSVEW
   ENABLE_DISABLE_OPTION(SupportsDotProd, DOTPROD, DOTPROD);
   ENABLE_DISABLE_OPTION(SupportsBF16, BF16, BF16);
   ENABLE_DISABLE_OPTION(SupportsCPUIndexInTPIDRRO, TPIDRRO, TPIDRRO);
+  ENABLE_DISABLE_OPTION(SupportsSVE2_1, SVE2P1, SVE2P1);
   GET_SINGLE_OPTION(Crypto, CRYPTO);
+  GET_SINGLE_OPTION(RNG, RNG);
 
 #undef ENABLE_DISABLE_OPTION
 #undef GET_SINGLE_OPTION
@@ -398,6 +454,14 @@ static void OverrideFeatures(FEXCore::HostFeatures* Features, uint64_t ForceSVEW
     Features->SupportsSHA = false;
     Features->SupportsPMULL_128Bit = false;
     Features->SupportsAES256 = false;
+  }
+
+  if (EnableRNG) {
+    Features->SupportsRAND = true;
+  } else if (DisableRNG) {
+    Features->SupportsRAND = false;
+    // Also turn off the errata workaround.
+    Features->ErrataRNDRRSBroken = false;
   }
 
   ///< Only force enable SVE256 if SVE is already enabled and ForceSVEWidth is set to >= 256.
@@ -442,6 +506,7 @@ static void HandleErrata(FEXCore::HostFeatures* HostFeatures, uint64_t MIDR) {
     // This manifested itself on Linux when an x86 processor failed to guarantee forward progress and boot of services would infinite
     // loop. Just disable this extension if this CPU is detected.
     HostFeatures->SupportsRAND = false;
+    HostFeatures->ErrataRNDRRSBroken = true;
   }
 #endif
 
@@ -514,6 +579,7 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
   HostFeatures.SupportsI8MM = Features.Supports(CPUFeatures::Feature::I8MM);
   HostFeatures.SupportsDotProd = Features.Supports(CPUFeatures::Feature::DotProd);
   HostFeatures.SupportsBF16 = Features.Supports(CPUFeatures::Feature::BF16);
+  HostFeatures.SupportsSVE2_1 = Features.Supports(CPUFeatures::Feature::SVE2_1);
 
 #ifdef VIXL_SIMULATOR
   // Hardcode enable SVE with 256-bit wide registers.
@@ -614,24 +680,33 @@ namespace TPIDRRO {
 } // namespace TPIDRRO
 #endif
 
-FEXCore::HostFeatures FetchHostFeatures(bool Is64BitMode) {
-  FEX_CONFIG_OPT(CPUFeatureRegisters, CPUFEATUREREGISTERS);
 
+FEX::CPUFeatures FetchCPUFeatures() {
+  FEX_CONFIG_OPT(CPUFeatureRegisters, CPUFEATUREREGISTERS);
   CPUFeatures Features {};
+
   if (!CPUFeatureRegisters().empty()) {
     Features = GetCPUFeaturesFromConfig(CPUFeatureRegisters());
   } else {
-#ifdef ARCHITECTURE_x86_64
+#if defined(ARCHITECTURE_x86_64) || defined(VIXL_SIMULATOR)
     Features = CPUFeaturesAll {};
 
     // Vixl simulator doesn't support AFP.
     Features.RemoveFeature(CPUFeatures::Feature::AFP);
     // Vixl simulator doesn't support RPRES.
     Features.RemoveFeature(CPUFeatures::Feature::RPRES);
+    // Vixl simulator doesn't support SVE2.1.
+    Features.RemoveFeature(CPUFeatures::Feature::SVE2_1);
 #else
     Features = GetCPUFeaturesFromIDRegisters();
 #endif
   }
+
+  return Features;
+}
+
+FEXCore::HostFeatures FetchHostFeatures(bool Is64BitMode) {
+  CPUFeatures Features = FetchCPUFeatures();
 
   uint64_t CTR = 0;
   uint64_t MIDR = 0;
