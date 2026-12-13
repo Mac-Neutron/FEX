@@ -277,7 +277,6 @@ void FEX::CPUFeatures::FillFeatureFlags() {
   ENABLE_FEATURE_IF(ISAR0, CRC32);
   ENABLE_FEATURE_IF(ISAR0, LSE);
   ENABLE_FEATURE_IF(ISAR0, LSE128);
-  ENABLE_FEATURE_IF(ISAR0, TME);
   ENABLE_FEATURE_IF(ISAR0, RDM);
   ENABLE_FEATURE_IF(ISAR0, SHA3);
   ENABLE_FEATURE_IF(ISAR0, SM3);
@@ -300,12 +299,13 @@ void FEX::CPUFeatures::FillFeatureFlags() {
   ENABLE_FEATURE_IF(ISAR1, SPECRES);
   ENABLE_FEATURE_IF(ISAR1, SPECRES2);
   ENABLE_FEATURE_IF(ISAR1, BF16);
-  ENABLE_FEATURE_IF(ISAR1, SME_F64F64);
+  ENABLE_FEATURE_IF(ISAR1, EBF16);
   ENABLE_FEATURE_IF(ISAR1, I8MM);
   ENABLE_FEATURE_IF(ISAR1, XS);
   ENABLE_FEATURE_IF(ISAR1, LS64);
   ENABLE_FEATURE_IF(ISAR1, LS64_V);
   ENABLE_FEATURE_IF(ISAR1, LS64_ACCDATA);
+  ENABLE_FEATURE_IF(ISAR1, LS64WB);
 
   // ISAR2
   ENABLE_FEATURE_IF(ISAR2, WFxt);
@@ -317,8 +317,11 @@ void FEX::CPUFeatures::FillFeatureFlags() {
   ENABLE_FEATURE_IF(ISAR2, SYSREG128);
   ENABLE_FEATURE_IF(ISAR2, SYSINSTR128);
   ENABLE_FEATURE_IF(ISAR2, PRFMSLC);
+  ENABLE_FEATURE_IF(ISAR2, PCDPHINT);
   ENABLE_FEATURE_IF(ISAR2, RPRFM);
   ENABLE_FEATURE_IF(ISAR2, CSSC);
+  ENABLE_FEATURE_IF(ISAR2, CMPBR);
+  ENABLE_FEATURE_IF(ISAR2, LUT);
 
   // PFR0
   ENABLE_FEATURE_IF(PFR0, FP);
@@ -360,14 +363,22 @@ void FEX::CPUFeatures::FillFeatureFlags() {
   if (Supports(Feature::SVE)) {
     ENABLE_FEATURE_IF(ZFR0, SVE2);
     ENABLE_FEATURE_IF(ZFR0, SVE2_1);
+    ENABLE_FEATURE_IF(ZFR0, SVE2_2);
+    ENABLE_FEATURE_IF(ZFR0, SVE2_3);
     ENABLE_FEATURE_IF(ZFR0, SVE_AES);
     ENABLE_FEATURE_IF(ZFR0, SVE_PMULL128);
+    ENABLE_FEATURE_IF(ZFR0, SVE_AES2);
+    ENABLE_FEATURE_IF(ZFR0, SVE_PERM256);
     ENABLE_FEATURE_IF(ZFR0, SVE_BitPerm);
     ENABLE_FEATURE_IF(ZFR0, SVE_BF16);
+    ENABLE_FEATURE_IF(ZFR0, SVE_EBF16);
     ENABLE_FEATURE_IF(ZFR0, SVE_B16B16);
+    ENABLE_FEATURE_IF(ZFR0, SVE_BFSCALE);
+    ENABLE_FEATURE_IF(ZFR0, SVE_B16MM);
     ENABLE_FEATURE_IF(ZFR0, SVE_SHA3);
     ENABLE_FEATURE_IF(ZFR0, SVE_SM4);
     ENABLE_FEATURE_IF(ZFR0, SVE_I8MM);
+    ENABLE_FEATURE_IF(ZFR0, SVE_F16F32MM);
     ENABLE_FEATURE_IF(ZFR0, SVE_F32MM);
     ENABLE_FEATURE_IF(ZFR0, SVE_F64MM);
   }
@@ -547,6 +558,16 @@ static void HandleErrata(FEXCore::HostFeatures* HostFeatures, uint64_t MIDR) {
     // Because the `dc zva` optimization was implemented for Ampere, only use that path on the hardware.
     HostFeatures->PreferZVAForVZero = HostFeatures->SupportsCLZERO;
   }
+
+  if (MIDR_Implementer == Implementer_QCOM && MIDR_PartNum == PartNum_Oryon3) {
+    // When FPCR.NEP is set, Oryon 3 cores will stall if the destination
+    // register of any two scalar FP instructions is the same due to a false
+    // data dependency created in the pipeline. When this errata is present, we
+    // need to break the false dependency by JITing "extraneous" MOVs.
+    // More details here: https://gist.github.com/tycho/3b0abf6673b5f3065496f7ddd77ec0a0
+    // TODO: Check if other Qualcomm cores have this problem.
+    HostFeatures->ErrataNEPFalseDependency = true;
+  }
 }
 
 void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFeatures, bool SupportsCacheMaintenanceOps, uint64_t CTR,
@@ -691,12 +712,25 @@ FEX::CPUFeatures FetchCPUFeatures() {
 #if defined(ARCHITECTURE_x86_64) || defined(VIXL_SIMULATOR)
     Features = CPUFeaturesAll {};
 
-    // Vixl simulator doesn't support AFP.
+    // Remove features unsupported by vixl.
+
+    // ISAR2
+    Features.RemoveFeature(CPUFeatures::Feature::PCDPHINT);
+    Features.RemoveFeature(CPUFeatures::Feature::CMPBR);
+    Features.RemoveFeature(CPUFeatures::Feature::LUT);
+
+    // ZFR0
     Features.RemoveFeature(CPUFeatures::Feature::AFP);
-    // Vixl simulator doesn't support RPRES.
     Features.RemoveFeature(CPUFeatures::Feature::RPRES);
-    // Vixl simulator doesn't support SVE2.1.
     Features.RemoveFeature(CPUFeatures::Feature::SVE2_1);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE2_2);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE2_3);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_AES2);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_B16B16);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_BFSCALE);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_B16MM);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_PERM256);
+    Features.RemoveFeature(CPUFeatures::Feature::SVE_F16F32MM);
 #else
     Features = GetCPUFeaturesFromIDRegisters();
 #endif

@@ -205,6 +205,7 @@ ArchHelpers::Context::ContextBackup* SignalDelegator::StoreThreadState(FEXCore::
   return Context;
 }
 
+// Forward declare so we can call it in RestoreThreadState
 static void CheckForPendingSignals(const FEX::HLE::ThreadStateObject* Thread);
 
 void SignalDelegator::RestoreThreadState(FEXCore::Core::InternalThreadState* Thread, void* ucontext, RestoreType Type) {
@@ -294,29 +295,10 @@ void SignalDelegator::RestoreThreadState(FEXCore::Core::InternalThreadState* Thr
     Thread->CurrentFrame->InSyscallInfo = Context->InSyscallInfo;
   }
 
-  {
-    auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
-    SigTrace::Log(ThreadObject->ThreadInfo.TID, SigTrace::SigReturn, 0, Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP],
-                  Context->GuestSignalMask);
-    if (Type != RestoreType::TYPE_PAUSE && SignalMaskFix()) {
-      // The guest handler is done: the guest-visible mask goes back to what the handler left in the frame's uc_sigmask,
-      // which is what Linux installs (signal_64.c rt_sigreturn reads frame->uc.uc_sigmask and calls set_current_blocked
-      // before restoring the context). For an untouched frame that is the interrupted mask sigmask_to_save() wrote on
-      // delivery, i.e. Context->GuestSignalMask; a handler that saved or rewrote uc_sigmask gets its value honoured.
-      // The ia32 frames use a different layout, so only the 64-bit path takes the field; anything that became unmasked
-      // and was only recorded as pending is raised again either way.
-      uint64_t NewGuestMask = Context->GuestSignalMask;
-      if (Is64BitMode && Context->UContextLocation) {
-        auto* GuestUContext = reinterpret_cast<FEXCore::x86_64::ucontext_t*>(Context->UContextLocation);
-        // set_current_blocked() drops SIGKILL and SIGSTOP from whatever the frame holds: they can never be blocked.
-        NewGuestMask = GuestUContext->uc_sigmask.val[0] & ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
-      }
-      ThreadObject->SignalInfo.CurrentSignalMask.Val = NewGuestMask;
-      CheckForPendingSignals(ThreadObject);
-    }
-  }
-
-  FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread)->JITStackSP = Context->SavedJITStackSP;
+  auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
+  SigTrace::Log(ThreadObject->ThreadInfo.TID, SigTrace::SigReturn, 0, Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP],
+                Context->GuestSignalMask);
+  ThreadObject->JITStackSP = Context->SavedJITStackSP;
 
   // Reset the guest state
   memcpy(&Thread->CurrentFrame->State, &Context->GuestState, sizeof(FEXCore::Core::CPUState));
@@ -330,13 +312,39 @@ void SignalDelegator::RestoreThreadState(FEXCore::Core::InternalThreadState* Thr
       // We can't currently support this since it might result in tearing without real state reconstruction
     }
 
+    uint64_t FrameSigMask {};
     if (Is64BitMode) {
-      RestoreFrame_x64(Thread, Context, Frame, ucontext);
+      RestoreFrame_x64(Thread, Context, Frame, ucontext, &FrameSigMask);
     } else {
       if (Type == RestoreType::TYPE_NONREALTIME) {
-        RestoreFrame_ia32(Thread, Context, Frame, ucontext);
+        RestoreFrame_ia32(Thread, Context, Frame, ucontext, &FrameSigMask);
       } else {
-        RestoreRTFrame_ia32(Thread, Context, Frame, ucontext);
+        RestoreRTFrame_ia32(Thread, Context, Frame, ucontext, &FrameSigMask);
+      }
+    }
+
+    if (Type != RestoreType::TYPE_PAUSE && SignalMaskFix()) {
+      // Replace our view of the guest's signal mask with the mask from the signal frame.
+      // SIGKILL and SIGSTOP are removed first, to match kernel semantics.
+      auto& GuestSigMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
+      const uint64_t SigKillMask = 1ULL << (SIGKILL - 1);
+      const uint64_t SigStopMask = 1ULL << (SIGSTOP - 1);
+      GuestSigMask = FrameSigMask & ~(SigKillMask | SigStopMask);
+
+      uint64_t HostMask = GuestSigMask;
+      for (size_t i = 0; i < MAX_SIGNALS; ++i) {
+        if (HostHandlers[i + 1].Required.load(std::memory_order_relaxed)) {
+          HostMask &= ~(1ULL << i);
+        }
+      }
+      memcpy(&ArchHelpers::Context::GetUContext(ucontext)->uc_sigmask, &HostMask, sizeof(uint64_t));
+
+      // Requeue signals that landed while the signal handler was running,
+      // and have been unblocked by the new signal mask.
+      const uint64_t Unblocked = ThreadObject->SignalInfo.PendingSignals & ~GuestSigMask;
+      if (Unblocked != 0) {
+        ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &Unblocked, nullptr, sizeof(Unblocked));
+        CheckForPendingSignals(ThreadObject);
       }
     }
   }
@@ -347,8 +355,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
 
   auto ContextBackup = StoreThreadState(Thread, Signal, ucontext);
-  // Remember the guest-visible mask of the interrupted code: rt_sigreturn puts it back (SignalMaskFix).
-  ContextBackup->GuestSignalMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
+  // Remember the guest-visible mask of the interrupted code: written into the frame and restored at rt_sigreturn.
+  uint64_t GuestSigMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
+  ContextBackup->GuestSignalMask = GuestSigMask;
 
   // A SECCOMP_RET_TRAP SIGSYS reports the instruction *after* the trapped syscall, so present the handler with that
   // address in its ucontext (Linux does the same). The frame's RIP, and therefore OriginalRIP, is still the `syscall`
@@ -459,14 +468,31 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   uint32_t eflags = CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
 
   if (Is64BitMode) {
-    NewGuestSP = SetupFrame_x64(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
+    NewGuestSP =
+      SetupFrame_x64(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags, GuestSigMask);
   } else {
     const bool SigInfoFrame = (GuestAction->sa_flags & SA_SIGINFO) == SA_SIGINFO;
     if (SigInfoFrame) {
-      NewGuestSP = SetupRTFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
+      NewGuestSP = SetupRTFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP,
+                                     eflags, GuestSigMask);
     } else {
-      NewGuestSP = SetupFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
+      NewGuestSP =
+        SetupFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags, GuestSigMask);
     }
+  }
+
+  if (SignalMaskFix()) {
+    // While a signal handler executes, the kernel blocks reentrant signals
+    // of the same type (modulo SA_NODEFER), as well as any signals specified in the sa_mask,
+    // so we need to match those semantics here by updating our view of the guest's signal mask.
+    const uint64_t SigKillMask = 1ULL << (SIGKILL - 1);
+    const uint64_t SigStopMask = 1ULL << (SIGSTOP - 1);
+    GuestSigMask |= GuestAction->sa_mask.Val;
+    if (!(GuestAction->sa_flags & SA_NODEFER)) {
+      GuestSigMask |= 1ULL << (Signal - 1);
+    }
+    GuestSigMask &= ~(SigKillMask | SigStopMask);
+    ThreadObject->SignalInfo.CurrentSignalMask.Val = GuestSigMask;
   }
 
   Frame->State.rip = reinterpret_cast<uint64_t>(GuestAction->sigaction_handler.sigaction);
@@ -827,15 +853,7 @@ void SignalDelegator::HandleGuestSignal(FEX::HLE::ThreadStateObject* ThreadObjec
         Handler.GuestHandler(Thread, Signal, &SigInfo, UContext, &Handler.GuestAction, &ThreadObject->SignalInfo.GuestAltStack)) {
       uint64_t NewMask = GetNewSigMask(Signal);
       if (SignalMaskFix()) {
-        // Linux blocks (interrupted mask | sa_mask | the signal itself unless SA_NODEFER) while the handler runs, and the guest sees
-        // exactly that when it reads or restores the mask; rt_sigreturn puts the interrupted mask back (RestoreThreadState).
-        uint64_t GuestNew = ThreadObject->SignalInfo.CurrentSignalMask.Val | Handler.GuestAction.sa_mask.Val;
-        if (!(Handler.GuestAction.sa_flags & SA_NODEFER)) {
-          GuestNew |= 1ULL << (Signal - 1);
-        }
-        GuestNew &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
-        ThreadObject->SignalInfo.CurrentSignalMask.Val = GuestNew;
-        NewMask = GuestNew;
+        NewMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
         for (size_t i = 0; i < MAX_SIGNALS; ++i) {
           if (HostHandlers[i + 1].Required.load(std::memory_order_relaxed)) {
             NewMask &= ~(1ULL << i); // never mask our required signals at the host level
@@ -1536,9 +1554,6 @@ uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, u
   uint64_t Result = sigsuspend(&HostSet);
 
   // Restore Previous signal mask we are emulating
-  // XXX: Might be unsafe if the signal handler adjusted the thread's signal mask
-  // But since we don't support the guest adjusting the mask through the context object
-  // then this is safe-ish
   Thread->SignalInfo.CurrentSignalMask = Thread->SignalInfo.PreviousSuspendMask;
 
   CheckForPendingSignals(Thread);
