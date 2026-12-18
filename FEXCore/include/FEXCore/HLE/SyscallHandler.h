@@ -54,7 +54,5 @@ public:
   virtual SourcecodeResolver* GetSourcecodeResolver() {
     return nullptr;
   }
-
-  virtual void SleepThread(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame) {}
 };
 } // namespace FEXCore::HLE

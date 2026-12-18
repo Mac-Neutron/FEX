@@ -293,7 +293,7 @@ public:
 
 
   ///// VMA (Virtual Memory Area) tracking /////
-  static bool HandleSegfault(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext);
+  static bool HandleSegfault(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext);
   void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override;
   bool IsSMCHotPage(uint64_t Address) override;
   void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override;
@@ -315,10 +315,6 @@ public:
 
   SourcecodeResolver* GetSourcecodeResolver() override {
     return this;
-  }
-
-  void SleepThread(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame) override {
-    TM.SleepThread(CTX, Frame);
   }
 
   bool NeedXIDCheck() const {

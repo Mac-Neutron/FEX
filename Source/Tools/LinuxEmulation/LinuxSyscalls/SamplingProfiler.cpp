@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "LinuxSyscalls/SamplingProfiler.h"
 #include "LinuxSyscalls/SignalDelegator.h"
+#include "LinuxSyscalls/ThreadManager.h"
 #include "LinuxSyscalls/PtraceEmu.h"
 #include "ArchHelpers/MContext.h"
 
@@ -199,14 +200,15 @@ namespace {
 } // namespace
 
 void StartSamplingProfiler(FEX::HLE::SignalDelegator* Signals, uint32_t Hz, bool AllThreads, bool External) {
-  if (!Hz) {
+  if (!Hz || !Signals) {
     return;
   }
   ExternalMode = External;
   Delegator = Signals;
   Signals->RegisterHostSignalHandler(
     SIGPROF,
-    [](FEXCore::Core::InternalThreadState* Thread, int, void*, void* UContext) {
+    [](FEX::HLE::ThreadStateObject* ThreadObject, int*, void*, void* UContext) {
+      auto Thread = ThreadObject ? ThreadObject->Thread : nullptr;
       if (ExternalMode) {
         OpenExternalSnaps();
       }

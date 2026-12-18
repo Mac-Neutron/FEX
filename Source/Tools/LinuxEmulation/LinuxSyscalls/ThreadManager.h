@@ -39,14 +39,6 @@ class SignalDelegator;
 class SyscallHandler;
 struct SeccompFilterInfo;
 
-enum class SignalEvent : uint32_t {
-  Nothing, // If the guest uses our signal we need to know it was errant on our end
-  Pause,
-  Stop,
-  Return,
-  ReturnRT,
-};
-
 struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
   struct DeferredSignalState {
     siginfo_t Info;
@@ -122,13 +114,6 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
 
   FEXCore::Core::NonMovableUniquePtr<FEXCore::Threads::Thread> ExecutionThread;
 
-  // Thread signaling information
-  std::atomic<SignalEvent> SignalReason {SignalEvent::Nothing};
-
-  // Thread pause handling
-  std::atomic_bool ThreadSleeping {false};
-  FEXCore::InterruptableConditionVariable ThreadPaused;
-
   // GDB signal information
   struct GdbInfoStruct {
     int Signal {};
@@ -162,9 +147,8 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
 class ThreadManager final {
 public:
 
-  ThreadManager(FEXCore::Context::Context* CTX, FEX::HLE::SignalDelegator* SignalDelegation)
-    : CTX {CTX}
-    , SignalDelegation {SignalDelegation} {}
+  ThreadManager(FEXCore::Context::Context* CTX)
+    : CTX {CTX} {}
 
   ~ThreadManager();
 
@@ -227,19 +211,7 @@ public:
   }
 
   void DestroyThread(FEX::HLE::ThreadStateObject* Thread, bool NeedsTLSUninstall = false);
-  void StopThread(FEX::HLE::ThreadStateObject* Thread);
   void UnpauseThread(FEX::HLE::ThreadStateObject* Thread);
-
-  void Pause();
-  void Run();
-  void Step();
-  void Stop(bool IgnoreCurrentThread = false);
-
-  void WaitForIdle();
-  void WaitForIdleWithTimeout();
-  void WaitForThreadsToRun();
-
-  void SleepThread(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame);
 
   void LockBeforeFork();
   void UnlockAfterFork(FEXCore::Core::InternalThreadState* Thread, bool Child);
@@ -312,19 +284,15 @@ private:
 
   StatAlloc Stat;
   FEXCore::Context::Context* CTX;
-  FEX::HLE::SignalDelegator* SignalDelegation;
 
   FEXCore::ForkableUniqueMutex ThreadCreationMutex;
   fextl::vector<FEX::HLE::ThreadStateObject*> Threads;
 
-  // Thread idling support.
-  bool Running {};
   std::mutex IdleWaitMutex;
   std::condition_variable IdleWaitCV;
   std::atomic<uint32_t> IdleWaitRefCount {};
 
   void HandleThreadDeletion(FEX::HLE::ThreadStateObject* Thread, bool NeedsTLSUninstall = false);
-  void NotifyPause();
   FEX_CONFIG_OPT(ProfileStats, PROFILESTATS);
   FEX_CONFIG_OPT(Is64BitMode, IS64BIT_MODE);
 };

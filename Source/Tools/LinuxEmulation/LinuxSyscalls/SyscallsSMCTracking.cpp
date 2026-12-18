@@ -46,10 +46,10 @@ static void HandleSegfaultForCodeCacheFinalization(FEXCore::Core::InternalThread
 // - call-ret shadow stack overflow
 // - guest-side self-modifying code (SMC)
 // - lazy loading of mapped code cache pages
-bool SyscallHandler::HandleSegfault(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) {
+bool SyscallHandler::HandleSegfault(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext) {
   const auto FaultAddress = (uintptr_t)((siginfo_t*)info)->si_addr;
 
-  auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
+  auto Thread = ThreadObject->Thread;
   auto CallRetStackInfo = ThreadObject->GetCallRetStackInfo();
   if (FaultAddress >= CallRetStackInfo.AllocationBase && FaultAddress < CallRetStackInfo.AllocationEnd) {
     // Only a push or pop through REG_CALLRET_SP (stp [x25, #-16]! / ldp [x25]) is a shadow-stack overflow or underflow. The
